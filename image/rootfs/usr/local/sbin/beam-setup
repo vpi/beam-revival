@@ -366,6 +366,8 @@ def cmd_config() -> None:
     for more, problems in (matrix_mount(conf), obstacle_settings(conf), lidar_mask(conf), arm_settings(conf)):
         args += more
         messages += problems
+    if conf.get("ROCKY_CHORDS", "").strip().lower() in ("yes", "true", "1", "on"):
+        args += " --rocky-chords"
     sleep_hours = conf.get("SLEEP_HOURS", "").replace(" ", "")
     if sleep_hours:
         if re.fullmatch(r"\d{1,2}:\d{2}-\d{1,2}:\d{2}", sleep_hours):

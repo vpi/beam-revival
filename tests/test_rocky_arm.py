@@ -76,3 +76,13 @@ async def test_the_brain_asks_the_robot_and_passes_on_its_answer():
     assert sent == [{"type": "arm_gesture", "name": "wave"}]
     await brain.on_message({"type": "arm_result", "ok": False, "reason": "a person is at the controls"})
     assert await task == (False, "Not done: a person is at the controls.")
+
+
+async def test_fist_my_bump_in_his_words_moves_no_arm():
+    # "Absolutely no arm moves nobody asked for": his catchphrase is only words.
+    tools, played = arm(gestures=("wave", "fist_bump"))
+    llm = ScriptedLLM("[happy] It work. Good good good. Fist my bump!")
+    async with aiohttp.ClientSession() as s:
+        _, words, actions = await Rocky(llm, arm=tools).reply(s, "the tests pass", "Ann", may_control=True)
+    assert "Fist my bump" in words and played == [] and actions == []
+    assert "never on your own" in llm.calls[0]["messages"][0]["content"]

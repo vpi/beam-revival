@@ -138,6 +138,8 @@ class Config:
     arm_device: str | None = None
     arm_speed_deg: float = 20.0
     arm_unknown_angular: float = 0.5     # rad/s: turning while the arm's pose isn't known
+    # Soft chords on the robot screen before Rocky speaks (ROCKY_CHORDS in beam.conf); off by default.
+    rocky_chords: bool = False
 
 
 OBSTACLE_MIN_SPEED = 0.03   # m/s: an obstacle-limited forward speed below this is a stop (no crawling at
@@ -643,6 +645,7 @@ class MotorController:
         return {
             "type": "status",
             "version": VERSION,
+            "rocky_chords": self.cfg.rocky_chords,
             "link": {
                 "connected": link.connected and now - link.last_reply < 0.5,
                 "device": self.cfg.device,
@@ -1204,6 +1207,8 @@ def main() -> None:
                     help="the robot arm's serial port, by name (/dev/serial/by-id/...); default: no arm")
     ap.add_argument("--arm-speed", type=float, default=Config.arm_speed_deg,
                     help="arm moves, degrees a second (default %(default)s, at most 45)")
+    ap.add_argument("--rocky-chords", action="store_true",
+                    help="soft chords on the robot screen before Rocky speaks (default: off)")
     ap.add_argument("--no-obstacle-stop", action="store_true",
                     help="don't slow down and stop for obstacles ahead (lidar / ultrasonic sensor)")
     ap.add_argument("--obstacle-stop-m", type=float, default=Config.obstacle_stop_m,
@@ -1242,7 +1247,8 @@ def main() -> None:
                  robot_half_width_m=args.robot_half_width, lidar_to_front_m=args.lidar_to_front,
                  lidar_side_m=args.lidar_side,
                  arm_device=None if args.arm_device in (None, "", "none") else args.arm_device,
-                 arm_speed_deg=args.arm_speed)
+                 arm_speed_deg=args.arm_speed,
+                 rocky_chords=args.rocky_chords)
     if cfg.token is None:
         log.warning("no --token set: anyone on this network can drive the robot")
     ssl_ctx = None

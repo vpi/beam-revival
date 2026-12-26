@@ -46,6 +46,17 @@ ESP32 over USB serial. Nothing about it runs unless `ARM_DEVICE` is set in `beam
   too long.
 - **While the arm starts** nothing is sent to it, for up to a minute, until it says its boot mission is done: any
   byte that reaches it then would cancel the rest of the mission (its radio-off steps and the stow).
+- **Its supply** is watched from the arm's own reading, averaged over 2 s (it dips while a joint moves). Waveshare
+  rates the arm for 7–12.6 V; the robot's battery runs at 12.6–12.7 V and up to about 13.7 V on the charger.
+  - **No power** (under 5 V: its switch off or its 12 V lead out; it still answers over USB): moves, gestures and
+    Stow are refused with that reason, at once.
+  - **Low** (under 10 V for 2 s): a note on the Arm card. **Under 9 V** for 2 s: the running move freezes and new
+    ones are refused, Stow too.
+  - **High** (13.2 V or more for 10 s, until it's under 13.0 V): a note, "above its 12.6 V rating", and a log line
+    when it starts and ends. Nothing is refused.
+  - **Very high** (14.0 V or more for 2 s, until under 13.8 V): gestures and jogs are refused; Stow still works.
+  - STOP and Let go work at every level. The status has `supply` (`ok`, `off`, `low`, `high`, `very high`) and
+    `supply_volts`; Rocky can tell the arm's voltage if asked.
 - **Never sent:** `{"T":0}`, which the firmware calls an emergency stop but which drops the arm and leaves it deaf
   for 10 seconds.
 

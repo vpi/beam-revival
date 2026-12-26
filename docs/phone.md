@@ -55,6 +55,10 @@ open the driving page, like anyone else who reaches the robot.
 | The AI docks the robot | rear camera on, sent to the brain (sharper, 640×480) until docking ends; the phone says "🤖 The AI is using the rear camera to back onto the charger" |
 | Asleep | phone screen off, camera closed. Press the phone's power button to get the **Wake up** button; the screen goes dark again after 30 s |
 
+The page checks its link to the robot whenever the phone's screen comes on, and replaces it after 5 seconds of
+silence. If you tap **Wake up** while it is still disconnected, it says "Reconnecting…" and wakes the robot once
+it is through (for up to 20 seconds).
+
 The robot keeps the screen on while awake and reopens the panel if Chrome is closed or the phone is
 replugged (the `beam-phone` service: `journalctl -u beam-phone`).
 

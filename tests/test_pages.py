@@ -128,3 +128,36 @@ def test_gestures_come_from_the_robot_and_teaching_has_its_buttons():
     assert 'send({ type: "arm_gesture", name: g })' in js and 'send({ type: "arm_record", on: armRecording == null })' in js
     assert 'if (ask(`Forget the gesture "${g}"?`)) send({ type: "arm_forget", name: g })' in js
     assert 'const name = askText(' in js                     # a dialog: lets go of the controls first
+
+
+def test_rockys_chords_are_made_in_the_page_and_only_when_wanted():
+    js = script("robot.html")
+    body = js[js.index("function chords("):js.index("// Rocky's Fish voice arrives")]
+    assert "createOscillator" in body and "rockyOutput()" in body              # Web Audio, his own volume
+    assert "fetch" not in body and "new Audio" not in body and "http" not in body   # no sound files, no network
+    assert "if (!chordsOn || asleep || humanDriving) return;" in body          # off by default, asleep, a person drives
+    assert "rockyTalking = true" in body                                       # his ears treat them as his voice
+    assert re.search(r"chordsOn = !!s\.rocky_chords;", js)
+    assert re.search(r"let chordsOn = false", js)
+    say = js[js.index("function say(m)"):js.index("// ---------- Rocky's face")]
+    assert say.index("chords(m.emotion, m.text)") < say.index("streamStart(m)")   # started as the reply arrives
+
+
+def test_a_missing_floor_camera_never_takes_the_arm_camera():
+    js = script("robot.html")
+    pickcams = js[js.index("async function getMedia()"):js.index("const head = await navigator.mediaDevices")]
+    assert "const notArm = (c) => c !== armKnown && !/kiyo/i.test(c.label);" in pickcams
+    assert 'byRole("nav") || cams.find((c) => c !== headCam && notArm(c))' in pickcams
+    assert 'byRole("head") || cams.find(notArm) || cams[0]' in pickcams
+
+
+def test_the_phone_page_reconnects_by_itself_and_wake_up_waits_for_it(tmp_path):
+    # 2026-12-26: after days asleep the page stayed disconnected with the phone's screen on, and Wake up went nowhere.
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("no node here to run the JavaScript")
+    js = tmp_path / "panel.js"
+    js.write_text(script("panel.html"), encoding="utf-8")
+    r = subprocess.run([node, str(Path(__file__).with_name("panel_link.js")), str(js)], capture_output=True, text=True,
+                       encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr

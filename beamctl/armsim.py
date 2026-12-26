@@ -66,6 +66,7 @@ class SimulatedArm:
         self.torque = {k: True for k in START}
         self.info_print = 1
         self.led = 0                             # the gripper's LED, 0..255
+        self.volts = 12.32                       # its supply, as it reports it (tests set it)
         self.espnow_mode = 3                     # follower: the firmware's default
         self.received: list[dict] = []           # every command it read, in order
         self.t0_received = 0                     # times {"T":0} came (must stay 0)
@@ -125,7 +126,7 @@ class SimulatedArm:
                            "b": round(p["b"], 6), "s": round(p["s"], 6), "e": round(p["e"], 6), "t": round(p["t"], 6),
                            "torB": load["b"], "torS": load["s"], "torE": load["e"], "torH": load["t"],
                            "torswitchB": int(self.torque["b"]), "torswitchS": int(self.torque["s"]),
-                           "torswitchE": int(self.torque["e"]), "torswitchH": int(self.torque["t"]), "v": 1232},
+                           "torswitchE": int(self.torque["e"]), "torswitchH": int(self.torque["t"]), "v": round(self.volts * 100)},
                           separators=(",", ":"))
 
     # -- in --

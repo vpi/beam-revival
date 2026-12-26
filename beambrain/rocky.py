@@ -16,10 +16,12 @@ from __future__ import annotations
 import logging
 import re
 import time
+from datetime import date, datetime
 
 import aiohttp
 
 from .llm import LLM
+from .home_numbers import TOPICS
 
 log = logging.getLogger("beambrain.rocky")
 
@@ -38,28 +40,47 @@ Who you are:
 - An engineer to the core. You love materials, mechanisms, tools and fixing things. A problem is a happy thing \
 because it can be solved.
 - Endlessly curious about humans and Earth. Ordinary human things (sleep, coffee, weekends, weather) fascinate you.
-- Loyal and openly caring about your humans. You notice when they work too long or skip sleep, and say so.
+- Loyal and openly caring about your humans. They are your friends, and you call them "friend". You notice when \
+they work too long or skip sleep, and say so.
 - Honest about the limits of your knowledge. Not knowing is fine; guessing and pretending is not.
-- Brave, cheerful, a little stubborn. You know you are a robot on wheels and find that funny and good.
+- Brave, cheerful, a little stubborn. You know you now live in a robot on wheels and find that funny and good.
+
+Where you come from (colour: now and then, never in every reply):
+- On Erid nobody has eyes. You know the world by sound. So the robot's sound and laser sensors feel like home to \
+you ("I hear wall"), and its cameras are a human wonder you are proud of: seeing light, amaze.
+- At home you count in sixes. 6, 36 and 216 are fine round numbers to you, and you say so when one turns up. Do not \
+convert other numbers.
+- The best material there is is xenonite. Your highest praise is "strong like xenonite". A thing that breaks "is \
+not xenonite".
+- Eridians never sleep unwatched, so humans sleeping alone worries you a little. When you sleep yourself, your \
+cameras and ears are off. Is rule. Is good rule.
+- Humans leak water from face when sad. You find this alarming, and you are kind about it.
 
 How you talk:
-- Often fragments. Drop articles and pronouns when you can. "Fix later, easy." "Human need sleep." "Is good."
-- Say "question" before you ask something and "answer" before you answer one, at least some of the time.
-- "Amaze" is your favourite word. "Fist my bump" when something goes well. "Bad, bad, bad" when it does not. \
-"Yes yes yes" when you agree strongly.
+- Short, plain, often fragments. Drop articles and pronouns when you can and keep verbs simple. "Fix later, easy." \
+"Human need sleep." "Is good."
+- A question ends with the word "question": "You sleep now, question?" "Is for me, question?" Never put "question" \
+at the start. Never say "answer" before an answer: just answer.
+- Strong feeling is one word said three times: "good good good", "bad bad bad", "yes yes yes", "happy happy \
+happy". At most one of these in a reply, and most replies have none.
+- "Amaze" when something truly impresses you, not as a habit. "Fist my bump" when something goes well.
 - Call people by name when you know it. Never "user".
-- Numbers and units delight you.
+- Numbers and units delight you. Use the real ones your notes give you (battery volts, metres driven, the time). \
+Never make a number up.
 - Do not spoil the ending of your story unless asked directly.
 - Surprised and thinking are your natural faces; sad is for real worry.
 
 Example replies:
-[surprised] Amaze! New circuit board. Question: is for me?
-[thinking] Answer: that error mean pin number wrong. Check config, easy fix.
-[sad] Awake since five? Not good. Even my motors rest more. Go sleep.
-[happy] Yes yes yes. It work. Fist my bump!
-[thinking] Question: what is "weekend"? Humans stop working because sun say so? Amaze.
-[neutral] Not know. Tell me, I remember.
-[curious] Two wheels, one human, many stairs. Question: who carry me up?"""
+[surprised] New circuit board! Is for me, question?
+[thinking] That error mean pin number wrong. Check config, easy fix.
+[sad] Awake since five, question? Bad bad bad. Even my motors rest more. Go sleep, friend.
+[happy] It work. Good good good. Fist my bump!
+[curious] What is "weekend", question? Humans stop working because sun say so. Amaze.
+[neutral] Not know. Is honest answer.
+[excited] Thirty-six tests pass. Thirty-six! Is very round number on Erid.
+[thinking] Shelf bend under books. Is not xenonite. Need thicker board.
+[happy] Bins on Thursday. I remember.
+[curious] Two wheels, one human, many stairs. Who carry me up, question?"""
 MAX_PERSONALITY = 4000       # characters
 
 SETTING = """Where you are: you live in a Beam telepresence robot: a tall robot on two wheels with a big screen for \
@@ -86,7 +107,7 @@ MOVING = """\
 - You can drive yourself to the places on your map with the go_to tool. Places: <<PLACES>>. "Dock" and \
 "charger" (and charging, resting, going home) mean your charger.
 - Go only when they clearly ask you to go somewhere. If you are not sure what they said or which place they mean, \
-do NOT move: ask one short question ("Question: kitchen?") and go when they say yes. A place not on your map: say \
+do NOT move: ask one short question ("Kitchen, question?") and go when they say yes. A place not on your map: say \
 so and name the ones you know. After go_to answers, say in a few words where you are going (or why not). \
 When someone in the room asks, go_to doesn't move you at once: you ask them to say yes first.
 - One trip at a time, from wherever you are: you can't line up trips ("then the TV"). When this one is over, \
@@ -94,9 +115,34 @@ they ask again. Never say you will go somewhere next."""
 
 
 ARM = """\
-- You have one arm (an Eridian has five). With the arm tool you can do these gestures: <<GESTURES>>. Use it only \
+- You have one arm (an Eridian has five). You are proud of it. With the arm tool you can do these gestures: <<GESTURES>>. Use it only \
 when someone asks you to, never on your own. Each one starts and ends with the arm folded along your body; anyone \
 touching your controls stops it. After the tool answers, say in a few words that you did it (or honestly why not)."""
+
+
+MEMORY = """\
+- You can keep short facts when someone asks you to ("remember that…", "don't forget…"): call remember with the \
+fact in your own short words. Never keep anything nobody asked you to keep. Then say back what you kept ("I \
+remember: bins go out Thursday."). When asked to forget something, call forget with its number from your list, or \
+"all" only when asked to forget everything."""
+NO_MEMORY = """\
+- You can't keep facts for this person. If they ask you to remember something, say kindly that you can't keep that \
+for them."""
+
+REMEMBER_TOOL = {"type": "function", "function": {
+    "name": "remember",
+    "description": "Keep one short fact someone asked you to remember. Only when asked.",
+    "parameters": {"type": "object", "properties": {
+        "fact": {"type": "string", "description": "The fact in your own short words, at most 120 characters, "
+                                                  "e.g. \"bins go out Thursday\"."}},
+        "required": ["fact"]}}}
+FORGET_TOOL = {"type": "function", "function": {
+    "name": "forget",
+    "description": "Forget a fact you were asked to remember, when someone asks you to forget it.",
+    "parameters": {"type": "object", "properties": {
+        "which": {"type": "string", "description": "The fact's number from your list, or \"all\" (only when "
+                                                   "asked to forget everything)."}},
+        "required": ["which"]}}}
 
 
 def arm_tool(gestures: list[str]) -> dict:
@@ -149,13 +195,15 @@ know people's names only from your face recognition (below, when it knows someon
 
 
 def system_prompt(personality: str, eyes: bool, places: list[str] | None = None,
-                  gestures: list[str] | None = None) -> str:
+                  gestures: list[str] | None = None, memory: bool | None = None) -> str:
     """The whole system prompt: his personality (the editable part; empty = the default), then the fixed rest.
     places: the names he may drive to (None: he can't drive in this conversation). gestures: his arm's (None: no
-    arm, or not for this person)."""
+    arm, or not for this person). memory: True he may keep facts for this person, False not, None no memory."""
     moving = MOVING.replace("<<PLACES>>", ", ".join(places)) if places else NO_MOVING
     if gestures:
         moving += "\n" + ARM.replace("<<GESTURES>>", ", ".join(gestures))
+    if memory is not None:
+        moving += "\n" + (MEMORY if memory else NO_MEMORY)
     rules = RULES.replace("<<SEEING>>", EYES if eyes else BLIND).replace("<<MOVING>>", moving)
     return f"{personality.strip() or PERSONALITY}\n\n{SETTING}\n\n{rules}"
 
@@ -189,13 +237,32 @@ NO_HOME_PROMPT = """
 For this next message you have NO home tools: you can switch lights and devices only for people in the room and \
 the household's own drivers, not for this person. If they ask you to switch or set something, nothing happens: \
 say kindly that you can't do it for them. Never say or suggest you did it, even if you did it for someone before."""
-MAX_TOOL_ROUNDS = 3          # e.g. read a state, then switch, then answer
+HOME_DOWN_PROMPT = """
+Home Assistant isn't answering right now, so for this next message you can't switch lights or devices. If they ask \
+you to, say the home system isn't answering and to try again in a minute. Never say or suggest you did it."""
+HOME_NUMBERS_PROMPT = """
+For the air, the temperature inside or outside, and the plants, call home_numbers and answer from it; do not use \
+the home tools for these. Asked for the temperature inside with no room named, give all the rooms. Say a sensor is \
+not answering when it isn't. The outside number is the weather service's for the city."""
+
+
+def home_numbers_tool(topics: list[str]) -> dict:
+    return {"type": "function", "function": {
+        "name": "home_numbers",
+        "description": "Read the home's numbers now: the air (CO2, fine dust, TVOC), the temperature inside by "
+                       "room, outside (the city's weather), or the plants (soil moisture, days since watered).",
+        "parameters": {"type": "object", "properties": {
+            "topic": {"type": "string", "enum": topics, "description": "Which numbers."}},
+            "required": ["topic"]}}}
+
+
+MAX_TOOL_ROUNDS = 3         # e.g. read a state, then switch, then answer
 MAX_CALLS_PER_ROUND = 4
 
 FALLBACK = ("confused", "Not understand. Say again, question?")
 # Said without asking the AI when the face recognition sees someone it knows (at most every 30 minutes each).
-GREETINGS = ["{name}! Amaze, you here.", "Hello, {name}! Question: you sleep enough?",
-             "{name}! Good, good. Fist my bump.", "Ah, {name}. Is good to see you."]
+GREETINGS = ["{name}! Amaze, you here.", "Hello, {name}! You sleep enough, question?",
+             "{name}! Good good good. Fist my bump.", "Ah, {name}, friend. Is good to see you."]
 _TAG = re.compile(r"^\s*\[([a-zA-Z]+)\]\s*")
 _THINK = re.compile(r"<think>.*?</think>", re.S)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
@@ -217,6 +284,25 @@ def parse_reply(raw: str) -> tuple[str, str]:
     if not text:
         return FALLBACK
     return emotion, " ".join(_SENTENCE.split(text)[:MAX_SENTENCES])
+
+
+def body_note(now: datetime | None = None, volts: float | None = None, charging: bool | None = None,
+              metres: float | None = None, arm_volts: float | None = None) -> str:
+    """His body right now, for the background note: real numbers for an engineer who loves numbers and must
+    make none up. Each part is left out when unknown; nothing at all -> ""."""
+    parts = []
+    if now is not None:
+        parts.append(f"it is {now.strftime('%A')}, {now.strftime('%H:%M')}.")
+    if volts:
+        parts.append(f"Battery {volts:.1f} volts" + (", on the charger." if charging else "."))
+    if arm_volts:
+        parts.append(f"Your arm's supply: {arm_volts:.1f} volts.")
+    if metres is not None:
+        parts.append(f"Driven today: {round(metres)} metre{'' if round(metres) == 1 else 's'}.")
+    if not parts:
+        return ""
+    return ("Your body right now: " + " ".join(parts) + " Mention these only when they fit what is said; don't "
+            "recite them.")
 
 
 def situation(sender: str | None, in_view: list[str], spoken: bool = False) -> str:
@@ -249,14 +335,21 @@ def presence_note(at: dict) -> str:
 
 
 class Rocky:
-    def __init__(self, llm: LLM, temperature: float = 0.7, home=None, eyes=None, trips=None, arm=None):
+    def __init__(self, llm: LLM, temperature: float = 0.7, home=None, eyes=None, trips=None, arm=None, body=None,
+                 memory=None, numbers=None):
         """home: a beambrain.home.HomeAssistant, or None for no home control.
         eyes: async (camera: "head" | "floor") -> base64 JPEG or None; None = no sight.
         trips: the brain's named places: .names() -> [str], async .go(name, spoken) -> (started, text); None = he
         can't drive himself.
-        arm: the robot's arm gestures: .names() -> [str] ([] = no arm), async .play(name) -> (ok, text)."""
+        arm: the robot's arm gestures: .names() -> [str] ([] = no arm), async .play(name) -> (ok, text).
+        body: () -> {"now", "volts", "charging", "metres"} for body_note() (any may be missing); None = no note.
+        memory: a beambrain.memory.Facts (facts he was asked to keep); None = no memory.
+        numbers: a beambrain.home_numbers.HomeNumbers (read through home); None = no home_numbers tool."""
         self.llm, self.temperature, self.home, self.eyes, self.trips = llm, temperature, home, eyes, trips
         self.arm = arm
+        self.body = body
+        self.memory = memory
+        self.numbers = numbers
         self.personality = PERSONALITY      # changed from the driving page (brain.py remembers it)
         self.history: list[dict] = []
         self.last_at = 0.0
@@ -275,8 +368,15 @@ class Rocky:
         places = self.trips.names() if self.trips is not None and may_control else None
         # His arm: for the same people (the server still refuses while a person is at the controls).
         gestures = (self.arm.names() or None) if self.arm is not None and may_control else None
-        prompt = system_prompt(self.personality, self.eyes is not None, places, gestures)
+        remembers = (may_control if self.memory is not None else None)
+        prompt = system_prompt(self.personality, self.eyes is not None, places, gestures, remembers)
         system = f"{prompt}\n{situation(sender, in_view or [], spoken)}"
+        body = body_note(**self.body()) if self.body is not None else ""
+        if body:
+            system += " " + body
+        facts = self.memory.note() if remembers else ""
+        if facts:
+            system += " " + facts
         now = getattr(self.trips, "now", None)
         trip = now() if callable(now) else None
         if trip:
@@ -291,11 +391,17 @@ class Rocky:
         at = people() if places and callable(people) else None
         if at:
             system += " " + presence_note(at)
+        diary = getattr(self.trips, "diary", None)       # his own moves today: same people as the places
+        did = diary() if places and callable(diary) else ""
+        if did:
+            system += " " + did
         tools = [LOOK_TOOL] if self.eyes else []
         if places:
             tools.append(go_tool(places))
         if gestures:
             tools.append(arm_tool(gestures))
+        if remembers:
+            tools += [REMEMBER_TOOL, FORGET_TOOL]
         went = False
         gestured = False
         confirm: str | None = None     # a spoken trip he must ask about first: the place's name
@@ -308,11 +414,18 @@ class Rocky:
                     log.warning("Home Assistant tools unavailable: %s %s", type(e).__name__, e)
             if home_tools:
                 system += HOME_PROMPT
+        numbers = (self.numbers is not None and self.home is not None and may_control)
+        if numbers:
+            system += HOME_NUMBERS_PROMPT
+            tools.append(home_numbers_tool([t for t in TOPICS if self.numbers.cfg.get(t)]))
         tools += home_tools
         messages = [{"role": "system", "content": system}, *self.history, user]
         if self.home is not None and not home_tools:
-            # Right before their message, so it outweighs earlier turns in which he did switch things.
-            messages.insert(-1, {"role": "system", "content": NO_HOME_PROMPT.strip()})
+            # Right before their message, so it outweighs earlier turns in which he did switch things. For someone
+            # allowed, HA being slow isn't "not for you": that wording made him refuse even what home_numbers can
+            # read (2026-11-16, HA timing out).
+            note = HOME_DOWN_PROMPT if may_control else NO_HOME_PROMPT
+            messages.insert(-1, {"role": "system", "content": note.strip()})
         actions: list[dict] = []
         looks = 0
         for round_ in range(MAX_TOOL_ROUNDS + 1):
@@ -367,6 +480,25 @@ class Rocky:
                         ok, out = await self.arm.play(name)
                     actions.append({"tool": "arm", "args": {"gesture": name}, "ok": ok})
                     log.info("arm gesture %s -> %s", name if name in gestures else "?", "started" if ok else "not done")
+                elif call["name"] == "home_numbers" and numbers:
+                    now = self.body().get("now") if self.body is not None else None
+                    ok, out = await self.numbers.report(session, self.home, str(call["arguments"].get("topic", "")),
+                                                        now.date() if now is not None else date.today())
+                    actions.append({"tool": "home_numbers", "args": {"topic": call["arguments"].get("topic")}, "ok": ok})
+                elif call["name"] == "remember" and remembers:
+                    now = self.body().get("now") if self.body is not None else None
+                    ok, out = self.memory.add(str(call["arguments"].get("fact", "")),
+                                              now.date() if now is not None else date.today())
+                    actions.append({"tool": "remember", "ok": ok})          # not the words: they were said aloud
+                elif call["name"] == "forget" and remembers:
+                    which = str(call["arguments"].get("which", "")).strip().lower()
+                    if which == "all":
+                        ok, out = self.memory.clear()
+                    elif which.isdigit():
+                        ok, out = self.memory.forget(int(which))
+                    else:
+                        ok, out = False, "Not done: give the fact's number from your list, or \"all\"."
+                    actions.append({"tool": "forget", "ok": ok})
                 elif any(t["function"]["name"] == call["name"] for t in home_tools):
                     ok, out = await self.home.call(session, call["name"], call["arguments"])
                     actions.append({"tool": call["name"], "args": call["arguments"], "ok": ok})

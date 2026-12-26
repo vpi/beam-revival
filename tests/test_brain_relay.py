@@ -155,8 +155,8 @@ async def test_driver_name_header_ignored_from_remote_hosts(monkeypatch, rig):
     assert visitor_name(req) is None                              # a LAN client could fake the header
     monkeypatch.setattr(web.BaseRequest, "remote", property(lambda self: "127.0.0.1"))
     assert visitor_name(req) == "Mallory"
-    enc = make_mocked_request("GET", "/ws", headers={"Tailscale-User-Name": "=?utf-8?q?Vitali=C3=AF_P?="})
-    assert visitor_name(enc) == "Vitaliï"
+    enc = make_mocked_request("GET", "/ws", headers={"Tailscale-User-Name": "=?utf-8?q?Zo=C3=AB_K?="})
+    assert visitor_name(enc) == "Zoë"
 
 
 async def test_pilot_commands_reach_the_brain_with_sender(rig):

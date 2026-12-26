@@ -370,3 +370,62 @@ async def test_personality_from_the_driving_page(rig, tmp_path):
     finally:
         stop.set()
         await runner
+
+
+def test_his_questions_end_with_question_and_nothing_starts_with_question_or_answer():
+    from beambrain.rocky import GREETINGS, MAX_PERSONALITY, MOVING, PERSONALITY
+    for text in [PERSONALITY, MOVING, *GREETINGS]:
+        assert "Question:" not in text and "Answer:" not in text
+    assert any(g.endswith(", question?") for g in GREETINGS)
+    assert len(PERSONALITY) < MAX_PERSONALITY
+    assert "favourite word" not in PERSONALITY            # told that, a model says it in every reply
+
+
+def test_his_body_note_has_only_the_numbers_known():
+    from datetime import datetime
+    from beambrain.rocky import body_note
+    sat = datetime(2026, 11, 14, 21, 40)
+    full = body_note(now=sat, volts=12.94, charging=True, metres=14.4)
+    assert full.startswith("Your body right now: it is Saturday, 21:40. Battery 12.9 volts, on the charger. "
+                           "Driven today: 14 metres.") and "don't recite" in full
+    assert body_note(volts=12.0, charging=False) == ("Your body right now: Battery 12.0 volts. Mention these only "
+                                                     "when they fit what is said; don't recite them.")
+    assert "Driven today: 1 metre." in body_note(metres=0.6)
+    assert "volts" not in body_note(now=sat, volts=None) and "Driven" not in body_note(now=sat)
+    assert body_note() == ""
+
+
+async def test_the_body_note_reaches_the_ai_with_each_message():
+    from datetime import datetime
+    llm = FakeLLM("[neutral] 12.9 volts. Is good.")
+    rocky = Rocky(llm, body=lambda: {"now": datetime(2026, 11, 14, 21, 40), "volts": 12.9, "charging": True,
+                                     "metres": 3.0})
+    await rocky.reply(None, "how's your battery?", "Alex", [])
+    assert "Battery 12.9 volts, on the charger." in llm.calls[0][0]["content"]
+
+
+def test_the_brain_counts_metres_driven_today_from_the_wheels():
+    from datetime import datetime
+    from beambrain.brain import Brain
+    from beambrain.greeter import Greeter
+    from beambrain.people import PeopleStore
+    b = Brain(None, PeopleStore(":memory-not-used:"), None, Greeter())
+    clock = [datetime(2026, 11, 14, 23, 59)]
+    b.local_now = lambda: clock[0]
+    assert b.body_now()["metres"] is None                       # no telemetry yet: unknown, not 0
+    for odo in (5.0, 5.5, 6.0, 5.0, 300.0, 300.2):              # 1 m out, 1 m back; a jump = board restart
+        b._count_driven({"board": {"odometry_m": odo}})
+    b.telemetry = {"board": {"odometry_m": 300.2, "battery_voltage": 12.6, "charging": False,
+                             "charger_detected": True}}
+    body = b.body_now()
+    assert round(body["metres"], 1) == 2.2 and body["volts"] == 12.6 and body["charging"] is True
+    clock[0] = datetime(2026, 11, 15, 0, 1)                     # past midnight: a new day
+    assert b.body_now()["metres"] == 0.0
+    b._count_driven({"board": {"odometry_m": 301.2}})
+    assert b.body_now()["metres"] == 1.0
+
+
+def test_the_arm_supply_is_in_his_notes_only_with_an_arm():
+    from beambrain.rocky import body_note
+    assert "Your arm's supply: 12.6 volts." in body_note(arm_volts=12.61)
+    assert "arm" not in body_note(volts=12.6)

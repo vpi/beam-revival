@@ -96,7 +96,7 @@ async def test_rocky_asks_before_a_trip_asked_in_the_room():
     assert words == "Going to kitchen. OK?" and actions[0]["asked"]
     first = llm.calls[0]
     assert any(t["function"]["name"] == "go_to" for t in first["tools"])
-    assert "Question: kitchen?" in first["messages"][0]["content"]          # told to ask when unsure
+    assert "Kitchen, question?" in first["messages"][0]["content"]          # told to ask when unsure
     assert len(llm.calls) == 1                                              # fixed words, not the AI's
 
     typed = Rocky(ScriptedLLM({"name": "go_to", "arguments": {"place": "kitchen"}}, "[happy] Going."), trips=trips)

@@ -287,3 +287,10 @@ async def test_only_the_screen_key_takes_the_robot_and_panel_roles():
     finally:
         await client.close()
         await board.stop()
+
+
+async def test_rockys_chords_switch_is_in_the_status():
+    from beamctl.server import Config, MotorController
+    assert Config().rocky_chords is False
+    snap = MotorController(Config(device="/dev/null", rocky_chords=True)).snapshot()
+    assert snap["rocky_chords"] is True

@@ -136,7 +136,6 @@
     $("volRocky").textContent = `${Math.round(m.rocky * 100)}%`;
   }
   $("sleepBtn").addEventListener("click", () => send({ type: "sleep" }));
-  $("wakeBtn").addEventListener("click", () => { send({ type: "wake" }); $("wakeBtn").textContent = "Waking up…"; });
 
   // ---------- rear camera (back camera of the phone) ----------
   // One request at a time: the robot says hello again every 10 s, and a second request while the first waits
@@ -288,9 +287,66 @@
     $("battery").textContent = B.battery_percent != null ? `battery ${B.battery_percent.toFixed(0)}%${B.charging ? " · charging" : ""}` : "battery —";
   }
 
+  // The robot sends its status twice a second. Silence for longer than this, or a connection still opening after
+  // it, is a dead link, whatever the browser says: Android freezes the page while the phone's screen is off, and
+  // the page then stayed "connected" to nothing, or hung connecting, after the screen came back on.
+  const DEAD_MS = 5000;
+  let heardAt = 0;                                  // the last message, or when this connection was started
+  let retryTimer = null;
+  function lost() {
+    setFeed(false);
+    for (const id of [...peers.keys()]) closePeer(id);
+    $("sub").textContent = "Robot not reachable"; $("sub").classList.add("offline");
+  }
+  function linkDead() {
+    return !ws || ws.readyState > 1 || Math.abs(Date.now() - heardAt) > DEAD_MS;   // abs: the clock may be set back
+  }
+  function reconnect() {                            // drop this connection, whatever state it's in, and start anew
+    const old = ws;
+    ws = null;
+    if (old) { try { old.close(); } catch (e) { /* already gone */ } }
+    lost();
+    connect();
+  }
+  // Every 2 s; not when it's closed: then a retry is on its way, or another panel took over.
+  setInterval(() => { if (ws && ws.readyState <= 1 && linkDead()) reconnect(); }, 2000);
+  // The screen came on, or this page came to the front: at once, and even if another panel had taken over (the
+  // one being looked at is the one that should work).
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && linkDead()) reconnect(); });
+
+  // Wake up: over a dead link it reconnects first and sends it then, instead of saying "Waking up…" to nobody.
+  // Not after WAKE_WAIT_MS: the robot shouldn't wake long after the tap.
+  const WAKE_WAIT_MS = 20000;
+  let wakeAt = 0, wakeTimer = null;                 // a tap still to be sent: when it was
+  $("wakeBtn").addEventListener("click", () => {
+    clearTimeout(wakeTimer);
+    wakeTimer = setTimeout(() => { wakeAt = 0; $("wakeBtn").textContent = "☀️ Wake up"; }, WAKE_WAIT_MS);
+    if (!linkDead() && ws.readyState === 1) {
+      send({ type: "wake" });
+      $("wakeBtn").textContent = "Waking up…";
+      return;
+    }
+    wakeAt = Date.now();
+    $("wakeBtn").textContent = "Reconnecting…";
+    if (linkDead()) reconnect();
+  });
+  function sendWaitingWake() {
+    const waited = Date.now() - wakeAt;
+    if (wakeAt && waited >= 0 && waited < WAKE_WAIT_MS) {
+      send({ type: "wake" });
+      $("wakeBtn").textContent = "Waking up…";
+    }
+    wakeAt = 0;
+  }
+
   function connect() {
-    ws = new WebSocket(wsUrl);
+    clearTimeout(retryTimer);
+    const sock = ws = new WebSocket(wsUrl);
+    heardAt = Date.now();
+    ws.onopen = () => { if (sock === ws) sendWaitingWake(); };
     ws.onmessage = (ev) => {
+      if (sock !== ws) return;                      // a connection we've given up on
+      heardAt = Date.now();
       const m = JSON.parse(ev.data);
       if (m.type === "status") render(m);
       else if (m.type === "rtc") onRtc(m.from, m.data);
@@ -300,12 +356,11 @@
       else if (m.type === "rear_feed") setFeed(m.on);
     };
     ws.onclose = (ev) => {
-      setFeed(false);
-      for (const id of [...peers.keys()]) closePeer(id);
-      $("sub").textContent = "Robot not reachable"; $("sub").classList.add("offline");
-      if (ev.code !== 4000) setTimeout(connect, 1500);      // 4000: another panel took over
+      if (sock !== ws) return;
+      lost();
+      if (ev.code !== 4000) retryTimer = setTimeout(connect, 1500);      // 4000: another panel took over
     };
-    ws.onerror = () => ws.close();
+    ws.onerror = () => sock.close();
   }
   connect();
 })();

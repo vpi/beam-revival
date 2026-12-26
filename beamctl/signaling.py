@@ -357,6 +357,10 @@ class MediaHub:
             await self._tell_about_ears()
         elif kind == "rocky":
             await self._broadcast(msg)            # the exchange, so every driver can read what Rocky said
+        elif kind == "rocky_facts":
+            # What Rocky was asked to remember: only to the driver who asked for it (the brain checked who may).
+            pid = str(msg.get("to", ""))
+            await _send(self.pilots.get(pid), {k: v for k, v in msg.items() if k != "to"})
         elif kind in ("rocky_voice", "rocky_personality"):
             self.rocky_settings[kind] = msg       # for drivers who join later
             await self._broadcast(msg)
@@ -384,7 +388,7 @@ class MediaHub:
         if not self.brain_online:
             await _send(self.pilots.get(pid), {"type": "brain", "online": False})
             return
-        if data.get("kind") in ("chat", "personality"):
+        if data.get("kind") in ("chat", "personality", "facts", "facts_forget", "facts_clear"):
             # Who is typing (or changing his personality) comes from the server (Tailscale), never from the page.
             data = {**data, "sender": self.pilot_names.get(pid), "login": self.pilot_logins.get(pid)}
         await _send(self.brain, {"type": "brain_cmd", "from": pid, "data": data})

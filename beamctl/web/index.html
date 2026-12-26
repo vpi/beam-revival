@@ -136,6 +136,8 @@
                  font-size: 12px; line-height: 1.4; color: var(--text); background: var(--bg); border: 1px solid var(--line);
                  border-radius: 6px; padding: 6px; }
   .personabar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+  .factslist { margin: 4px 0; padding-left: 18px; }
+  .factslist li { margin: 2px 0; }
   #personaCount { margin-left: auto; }
   .dot.ai { background: var(--ai); }
   .banner {
@@ -248,6 +250,7 @@
       <video id="armVideo" class="armvideo hiddenCard" autoplay muted playsinline title="The arm camera. Click to enlarge."></video>
       <div class="row"><span>State</span><span id="armState">—</span></div>
       <div class="help" id="armWhy"></div>
+      <div class="help" id="armSupply"></div>
       <div class="armjoint"><span>Base</span><button class="linkbtn jog" data-joint="base" data-dir="-1">−</button><span class="num" id="armJ-base">—</span><button class="linkbtn jog" data-joint="base" data-dir="1">+</button></div>
       <div class="armjoint"><span>Shoulder</span><button class="linkbtn jog" data-joint="shoulder" data-dir="-1">−</button><span class="num" id="armJ-shoulder">—</span><button class="linkbtn jog" data-joint="shoulder" data-dir="1">+</button></div>
       <div class="armjoint"><span>Elbow</span><button class="linkbtn jog" data-joint="elbow" data-dir="-1">−</button><span class="num" id="armJ-elbow">—</span><button class="linkbtn jog" data-joint="elbow" data-dir="1">+</button></div>
@@ -335,6 +338,13 @@
         </div>
         <p class="help" id="personaBy"></p>
       </details>
+      <details id="rockyFacts" class="hiddenCard">
+        <summary>What he remembers</summary>
+        <p class="help">Short facts Rocky was asked to keep ("remember that…"), with the day he kept them. They go to
+          the AI with messages from the room and the household's drivers. Only the household's drivers see this list.</p>
+        <ul id="factsList" class="factslist"></ul>
+        <button class="linkbtn" id="factsClear">Forget everything</button>
+      </details>
     </div>
 
     <div class="card hiddenCard" id="peopleCard">
@@ -393,6 +403,7 @@
       else if (m.type === "rocky") onRocky(m);
       else if (m.type === "rocky_voice") onRockyVoice(m);
       else if (m.type === "rocky_personality") onRockyPersonality(m);
+      else if (m.type === "rocky_facts") onRockyFacts(m);
     };
   }
 
@@ -674,6 +685,8 @@
       const what = Object.values(a.args || {}).filter((v) => typeof v !== "object").join(", ");
       did.textContent = a.tool === "look"
         ? `📷 Rocky (AI) looked with the ${what} camera ${a.ok ? "✓" : "✗ no picture"}`
+        : a.tool === "remember" ? `🧠 Rocky (AI) kept a fact ${a.ok ? "✓" : "✗ not kept"}`
+        : a.tool === "forget" ? `🧠 Rocky (AI) forgot ${a.ok ? "✓" : "✗ not done"}`
         : `🏠 Rocky (AI) → ${a.tool.split("__").pop()} ${what} ${a.ok ? "✓" : "✗ failed"}`;
       entry.append(did);
     }
@@ -684,6 +697,7 @@
     }
     log.prepend(entry);
     while (log.children.length > 30) log.lastChild.remove();
+    if ((m.actions || []).some((a) => a.tool === "remember" || a.tool === "forget")) askFacts();
   }
 
   // The switch only shows when the brain has a Fish Audio key; it's shared by every driver.
@@ -729,7 +743,42 @@
     send({ type: "brain", data: { kind: "personality", text: "" } });
   });
 
+  // What Rocky was asked to remember. The brain answers only to this page, and only for the household's drivers
+  // (for anyone else the section stays hidden).
+  function askFacts() { send({ type: "brain", data: { kind: "facts" } }); }
+  function onRockyFacts(m) {
+    $("rockyFacts").classList.toggle("hiddenCard", !m.allowed);
+    const ul = $("factsList"), facts = m.facts || [];
+    ul.textContent = "";
+    facts.forEach((f, i) => {
+      const li = document.createElement("li");
+      const when = document.createElement("small");
+      when.textContent = ` ${f.date} `;
+      const x = document.createElement("button");
+      x.className = "linkbtn";
+      x.textContent = "✕";
+      x.title = "Forget this";
+      x.addEventListener("click", () => {
+        if (ask(`Make Rocky forget "${f.text}"?`)) send({ type: "brain", data: { kind: "facts_forget", number: i + 1 } });
+      });
+      li.append(f.text, when, x);
+      ul.append(li);
+    });
+    if (!facts.length) {
+      const li = document.createElement("li");
+      li.className = "help";
+      li.textContent = "Nothing yet.";
+      ul.append(li);
+    }
+    $("factsClear").disabled = !facts.length;
+  }
+  $("factsClear").addEventListener("click", () => {
+    if (ask("Make Rocky forget everything he was asked to remember?")) send({ type: "brain", data: { kind: "facts_clear" } });
+  });
+  $("rockyFacts").addEventListener("toggle", () => { if ($("rockyFacts").open) askFacts(); });
+
   function onBrainState(m) {
+    const cameOnline = !!m.online && !brainOnline;
     brainOnline = !!m.online;
     brainPaused = !!m.paused;
     $("rockyCard").classList.toggle("hiddenCard", !brainOnline);
@@ -738,6 +787,7 @@
     $("mapCard").classList.toggle("hiddenCard", !brainOnline);
     $("frState").textContent = !brainOnline ? "off" : brainPaused ? "paused" : "on";
     $("pauseBtn").textContent = brainPaused ? "Resume recognition" : "Pause recognition";
+    if (cameOnline) askFacts();
     if (!brainOnline || brainPaused) { lastFaces = null; drawFaces(); }
   }
   $("pauseBtn").addEventListener("click", () => send({ type: "brain", data: { kind: "pause", on: !brainPaused } }));
@@ -966,6 +1016,11 @@
       ? (A.by === "brain" ? "🤖 AI is moving it" : A.by === "sleep" ? "stowing for sleep" : "moving (a driver)")
       : ARM_STATE[A.state] || A.state;
     $("armWhy").textContent = A.why ? `Last: ${A.why}` : "";
+    const sv = A.supply_volts != null ? `${A.supply_volts.toFixed(1)} V` : "";
+    $("armSupply").textContent = A.supply === "off" ? "⚠ The arm has no power (its switch is off or its 12 V lead is out)"
+      : A.supply === "low" ? `⚠ Arm supply low: ${sv}`
+      : A.supply === "high" ? `⚠ Arm supply ${sv}: above its 12.6 V rating`
+      : A.supply === "very high" ? `⚠ Arm supply ${sv}: too high · only Stow, STOP and Let go` : "";
     renderGestures(A);
     armRecording = A.recording ?? null;
     $("armRecord").textContent = armRecording == null ? "● Record a gesture" : "✕ Cancel recording";

@@ -108,7 +108,7 @@ default stick is the bare minimum; nothing extra runs unless you enable it.
 | Phone panel: touch screen for people in the room, rear camera and light, Call owner | optional, tested | a spare Android phone (USB-C, Chrome) | plug it in, see [docs/phone.md](docs/phone.md) |
 | Lidar (Surroundings view), ultrasonic and 8x8 distance sensors, obstacle stop | optional, tested on a Beam+ | Slamtec RPLIDAR C1; DFRobot A02YYUW with a CP2102 USB serial adapter; DFRobot SEN0628 8x8 (USB-C); a powered USB hub in the base | plug them in, see [docs/sensors.md](docs/sensors.md) |
 | Face recognition and spoken greetings | **experimental**, tried on a Beam+ | a separate Linux computer (the "brain") | `BRAIN_KEY`, see [docs/brain.md](docs/brain.md) |
-| Rocky: animated face, typed chat from drivers, "hey Rocky" or a wave in the room (only while nobody drives), sight when asked, Home Assistant control, editable personality | **experimental**, tried on a Beam+ | the brain, an AI provider API key; optional Fish Audio key for his voice, optional Home Assistant | see [docs/rocky.md](docs/rocky.md) |
+| Rocky: animated face, typed chat from drivers, "hey Rocky" or a wave in the room (only while nobody drives), sight when asked, Home Assistant control and home numbers (air, temperature, plants), facts he's asked to remember, a diary of his own trips, editable personality | **experimental**, tried on a Beam+ | the brain, an AI provider API key; optional Fish Audio key for his voice, optional Home Assistant | see [docs/rocky.md](docs/rocky.md) |
 | Floor map from the lidar, docking from anywhere, named places ("hey Rocky, go to the kitchen") | **experimental**, tried on a Beam+ | the brain, the lidar, the phone panel (its rear camera docks), the printed dock marker sheet | see [docs/ai-driving.md](docs/ai-driving.md) |
 | Robot arm: Arm card, arm camera, light, gestures (taught too), "hey Rocky, wave" | **experimental**, tried on a Beam+ | a Waveshare RoArm-M2-S on 12 V from the robot, USB to the head hub; optional Razer Kiyo Pro as the arm camera | `ARM_DEVICE` (and `LIDAR_DEVICE`), see [docs/arm.md](docs/arm.md) |
 | AI driving | **experimental**, simulator only so far | the brain, plus an AI provider API key | see [docs/ai-driving.md](docs/ai-driving.md) |
@@ -116,7 +116,7 @@ default stick is the bare minimum; nothing extra runs unless you enable it.
 ## Versions
 
 Releases are git tags (`v1.0`, `v1.1`…) with notes on GitHub's Releases page. **Use a release for a
-robot you rely on**: `git checkout v1.7` before `sudo image/build-image.sh`. The latest code on `main`
+robot you rely on**: `git checkout v1.8` before `sudo image/build-image.sh`. The latest code on `main`
 is for trying new things. The driving page shows which version a robot runs (Link → Software).
 
 A tip from our own setup: keep two sticks, a **stable** one built from a release, and a **lab** one

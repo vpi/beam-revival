@@ -37,7 +37,11 @@ white when idle, green with a driver connected, and **purple whenever the AI spe
 can always tell AI from a person. It's on the robot screen only, not on the phone panel.
 
 **Privacy:** what you type, the recent conversation, your first name and the names of people in view go to
-the AI service (Synthetic). Nothing is stored on disk. The Piper voice is made on the brain host.
+the AI service (Synthetic). So does a short note about his body: the time and weekday (the home's,
+from the brain's `--timezone` or `$BEAM_TZ`), the battery voltage and whether he's charging, and the metres
+driven today (counted from the wheels by the brain, from midnight; a brain restart starts it again).
+Conversations aren't stored. Two small files stay on the brain: the facts someone asked him to remember, and a
+diary of his own moves (today and yesterday); both are described below. The Piper voice is made on the brain host.
 
 ### Voice: Piper or Fish Audio
 
@@ -55,6 +59,12 @@ community-made Rocky clone that desk-robot uses (a fan upload for personal use; 
 If Fish fails (no credit, no internet), Rocky speaks with Piper instead and the driving page says why. With
 the Fish voice, Rocky's reply text also goes to Fish Audio. Other voices: `--fish-voice <id>` (the id from a
 voice's page on fish.audio) and `--fish-model` in `BEAM_BRAIN_ARGS`.
+
+**Chords:** with `ROCKY_CHORDS=yes` in the robot's `beam.conf` (off by default), the robot screen plays two soft
+chords, about half a second, as each reply (and each greeting) starts: brighter when he's happy, lower when sad,
+rising for a question. They're made in the page (no sound files, nothing fetched), follow his volume, and never
+hold up his words: the voice comes in over them as soon as it's ready. Not while asleep or while a person drives.
+His microphone treats them as his own voice, so they can't wake him or be heard as words.
 
 **Asleep:** no Rocky. The driving page says so, and the robot's screen, cameras and microphone stay off.
 
@@ -119,6 +129,12 @@ The Rocky card on the driving page has a **Personality** section (click to open)
 who he is and how he talks, which you can rewrite and **Save**. **Undo edits** goes back to what's saved,
 **Default** to the original Rocky.
 
+The default Rocky talks the way he does in the book: short and plain, a question ends with "question" ("You sleep
+now, question?"), strong feeling is one word said three times ("good good good", rarely), "amaze" and "fist my
+bump" now and then. Now and then he mentions home: Eridians have no eyes and know the world by sound, count in
+sixes and build with xenonite. He uses only real numbers. "Fist my bump" is just words: his arm moves only when
+someone asks for a gesture.
+
 - **What you can change:** his character, his way of talking, his favourite words and the example replies (up
   to 4,000 characters). **What stays fixed:** where he lives (the robot), replies short enough to speak (at
   most 3 sentences, no lists or emoji), the emotion tag that sets his face (examples should start with one
@@ -173,7 +189,7 @@ the `--home-drivers`); for anyone else he says the driver does the moving.
   This is done by the brain, not left to the AI: speech recognition picks up talk not meant for him (seen at
   home: a wave woke him in the middle of a conversation, and a sentence to someone else started a trip).
   A driver typing on the driving page is sending him on purpose, so typed trips start at once.
-- **Not sure, he asks.** If he isn't sure what he heard or which place is meant, he asks first ("Question: kitchen?").
+- **Not sure, he asks.** If he isn't sure what he heard or which place is meant, he asks first ("Kitchen, question?").
   Anything that makes no sense, he asks you to say again rather than guessing.
 - **Hearing the names.** Speech recognition is told the place names, so it expects them (it helps with accents).
 - **Stop.** While he drives himself nobody is at the controls, so saying **"stop"** in the room stops him at once,
@@ -187,6 +203,57 @@ With a robot arm fitted (docs/arm.md), he can play its gestures when someone ask
 named gestures the robot knows (from the stow and back), for the same people who may send him places, never on his
 own, and never while a person is at the controls. Any person's input stops him at once; the robot screen shows his
 moves in purple.
+
+## What he remembers
+
+Ask him "remember that the bins go out on Thursday" and he keeps it ("I remember: bins go out Thursday."); ask
+"forget about the bins", or "forget everything", and he drops it.
+
+- **Only when asked.** He keeps nothing on his own: a fact is kept only when someone asks him to.
+- **What is kept:** the fact in his own short words (at most 120 characters) and the day. Not who said it, not the
+  sentence as spoken, no sound. At most 50 facts; when full he says so and keeps nothing more.
+- **Who may:** the same people who may switch things and send him places: anyone speaking in the room, and the
+  household's drivers (`--home-drivers`). Anyone else is told he can't keep that for them, and their messages
+  don't carry the facts.
+- **On the driving page:** **What he remembers**, under the personality, lists the facts with a ✕ for each and
+  **Forget everything**. Only the household's drivers see it: the robot sends the list to the page that asked,
+  not to every driver.
+- **Where:** `rocky-facts.json` in the brain's data folder. Never in a log (the log says only that a fact was kept
+  or forgotten), never in the repo or its public copy.
+- **Privacy:** the facts go to the AI service with the messages of the people who may use them, like the rest of
+  what's said to him. His spoken reply ("I remember: …") appears in the Rocky log on every driver's page, like all
+  his replies.
+
+## Home numbers: air, temperature, plants
+
+"How is the air?", "How warm is it inside?", "What's it like outside?", "Do the plants need water?": with a
+table of sensors on the brain, he reads them from Home Assistant when asked, by entity ID through HA's REST API
+with his token. Nothing has to be exposed to Assist, renamed or moved to another area, so dashboards and
+automations are untouched, and a sensor's area can't confuse him (the weather sitting in a room, say).
+
+- **The table:** `home-numbers.json` in the brain's data folder: the air sensors (with verdict bands you can
+  tune: CO2, fine dust, TVOC), the temperature sensors by room, the outside temperature and sky (the weather
+  service's, for the city), and the plants (soil moisture and a "last watered" date). Entity IDs can carry
+  people's names, so the file stays on the brain: never in the repo, its public copy, a log or a doc. Without it
+  there's no tool. The shape is at the top of `beambrain/home_numbers.py`.
+- **Honest:** a sensor that's unavailable or gone is "sensor not answering", never a number; if HA doesn't answer
+  at all, he says so. Days since watering are counted by the brain, in the home's time zone.
+- **Who:** the same people as the home tools (the room and the household's drivers). Read fresh each time; nothing
+  is polled or kept.
+
+## Where he went today
+
+He keeps a diary of his own moves, so he can answer "where did you go today?":
+- **One line per AI trip** when it ends: the time, from where to where (the map's place names), how it ended
+  (arrived, docked, stopped by a person, gave up and why) and the metres: "09:12 dock to kitchen, arrived, 5.6 m".
+- **One line per arm gesture he played** ("10:05 arm gesture: wave"). Gestures played from the driving page aren't
+  in it.
+- **One line per spell of a person driving him:** when it began and the metres, nothing else (a driver's route has
+  no place names). Pauses under a minute are the same spell; under half a metre isn't written.
+- **No people:** never who asked, who drove or who was where. It's about the robot.
+- **Kept:** today and yesterday, 100 lines at most, in `rocky-diary.json` in the brain's data folder; never in a
+  log, never in the repo or its public copy.
+- **Who it's for:** today's lines (the last 10) go into his notes only for the people who may send him places.
 
 ## Who is where (room presence)
 
@@ -223,7 +290,7 @@ can't tell who is there.
  driving pages ◀── "rocky": the exchange
 ```
 
-Every reply starts with an emotion tag (`[happy] Yes yes yes. It work!`) that sets the face; the brain
+Every reply starts with an emotion tag (`[happy] It work. Good good good.`) that sets the face; the brain
 removes it, any hidden thinking and markdown, and cuts the reply to 3 sentences before it's spoken.
 
 To change him: the personality editor on the driving page (above), or its default, `PERSONALITY` in

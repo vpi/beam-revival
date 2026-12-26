@@ -19,13 +19,15 @@ fi
 mkdir -p "$DEST"
 find "$DEST" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 
-# Never published: real settings, keys, certificates, USB images, test photos, caches, and the
-# private list of personal details itself.
+# Never published: real settings, keys, certificates, USB images, test photos, caches, the private
+# list of personal details itself, and the brain's saved state if a copy ever lands here (what Rocky was
+# asked to remember, his settings, the people he knows).
 (cd "$SRC" && tar \
   --exclude='./beam.conf' --exclude='*.key' --exclude='*.pem' --exclude='./certs' \
   --exclude='./.public-copy-substitutions' \
   --exclude='beam-usb*.img' --exclude='beam-usb*.img.xz*' --exclude='*.img' \
   --exclude='./tests/data/*.jpg' --exclude='./tests/data/*.png' \
+  --exclude='rocky-facts.json' --exclude='rocky-diary.json' --exclude='home-numbers.json' --exclude='rocky.json' --exclude='people.json' \
   --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.git' \
   -cf - .) | (cd "$DEST" && tar -xf -)
 touch "$DEST/$MARK"

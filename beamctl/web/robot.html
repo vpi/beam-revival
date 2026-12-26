@@ -139,8 +139,12 @@
     try { roles = (await fetch("/api/status" + (q ? "?" + q : "")).then((r) => r.json())).cameras || []; } catch (e) { /* guess */ }
     const found = await identifyCameras(cams);
     const byRole = (role) => found[role] || (roles.length === cams.length ? cams[roles.indexOf(role)] : undefined);
-    const headCam = pick(params.get("head") || "25a1:0006", byRole("head") || cams[0]);
-    const navCam = pick(params.get("nav") || "25a1:0007", byRole("nav") || cams.find((c) => c !== headCam));
+    // A guess never takes the arm camera: with the floor camera missing (it once failed to start after a power
+    // loss), the Kiyo went out as the floor view and the Arm card lost its picture. Better no floor view.
+    const armKnown = byRole("arm");
+    const notArm = (c) => c !== armKnown && !/kiyo/i.test(c.label);
+    const headCam = pick(params.get("head") || "25a1:0006", byRole("head") || cams.find(notArm) || cams[0]);
+    const navCam = pick(params.get("nav") || "25a1:0007", byRole("nav") || cams.find((c) => c !== headCam && notArm(c)));
 
     const head = await navigator.mediaDevices.getUserMedia({
       video: { deviceId: { exact: headCam.deviceId }, width: 640, height: 480, frameRate: 30 },
@@ -513,6 +517,7 @@
     if (m.text) showBubble(rocky ? `🤖 Rocky (AI): ${m.text}` : ai ? `🤖 AI: ${m.text}` : m.text,
                            Math.max(6000, m.text ? m.text.length * 90 : 0), ai);
     if (rocky) rockyFace(m.emotion);
+    if (rocky) chords(m.emotion, m.text);                    // under his voice, never delaying it
     if (rocky) streamStop();                                 // a new reply cuts off one still playing
     if (rocky && m.stream) { streamStart(m); return; }      // the sound follows in "say_audio" pieces
     if (!m.wav) {
@@ -566,6 +571,47 @@
       rockyGain.connect(limiter).connect(audioCtx.destination);
     }
     return rockyGain;
+  }
+  // A few soft chords as his reply starts (ROCKY_CHORDS in beam.conf, off by default): made here in Web Audio, no
+  // sound files and nothing fetched. About half a second, quiet, through his own volume; the voice comes in as soon
+  // as it's ready, over them. The emotion picks the shape. Never while asleep or while a person drives.
+  let chordsOn = false, humanDriving = false;
+  const CHORDS = {
+    bright: [[523.25, 659.25, 783.99], [698.46, 880.0, 1046.5]],     // happy, excited
+    low: [[220.0, 261.63, 329.63], [174.61, 220.0, 261.63]],          // sad, sleepy
+    rising: [[293.66, 369.99, 440.0], [329.63, 415.3, 493.88]],       // a question
+    calm: [[261.63, 392.0, 659.25], [293.66, 440.0, 698.46]],
+  };
+  function chordShape(emotion, text) {
+    if (/question\?\s*$/i.test(text || "") || ["curious", "confused", "surprised", "skeptical"].includes(emotion)) return "rising";
+    if (["happy", "excited", "love"].includes(emotion)) return "bright";
+    if (["sad", "sleepy"].includes(emotion)) return "low";
+    return "calm";
+  }
+  function chords(emotion, text) {
+    if (!chordsOn || asleep || humanDriving) return;
+    try {
+      const out = rockyOutput();
+      const t0 = audioCtx.currentTime + 0.02, step = 0.26, level = 0.05;
+      CHORDS[chordShape(emotion, text)].forEach((notes, i) => {
+        const g = audioCtx.createGain(), at = t0 + i * step;
+        g.gain.setValueAtTime(0, at);
+        g.gain.linearRampToValueAtTime(level, at + 0.06);                 // gentle in
+        g.gain.linearRampToValueAtTime(0, at + step + 0.2);               // and out, under the voice
+        g.connect(out);
+        for (const f of notes) {
+          const o = audioCtx.createOscillator();
+          o.type = i ? "triangle" : "sine";
+          o.frequency.value = f;
+          o.connect(g);
+          o.start(at);
+          o.stop(at + step + 0.25);
+        }
+      });
+      // His ears: the chords count as him speaking, so they can't wake him or be taken for words.
+      clearTimeout(talkingTimer); rockyTalking = true;
+      talkingTimer = setTimeout(() => { rockyTalking = false; }, (2 * step + 0.25) * 1000 + 400);
+    } catch (e) { /* no Web Audio: no chords */ }
   }
   // Rocky's Fish voice arrives in pieces as it's made: each is queued right after the one before, so he starts
   // talking with the first piece instead of waiting for the whole reply.
@@ -761,6 +807,8 @@
   async function pollBattery() {
     try {
       const s = await fetch("/api/status" + (q ? "?" + q : "")).then((r) => r.json());
+      chordsOn = !!s.rocky_chords;
+      humanDriving = !!(s.drive && s.drive.driver === "human");
       const b = s.board;
       $("battery").textContent = b && b.battery_percent != null ? `battery ${b.battery_percent.toFixed(0)}%${b.charging ? " · charging" : ""}` : "";
       renderSetup(s.setup, s.link);

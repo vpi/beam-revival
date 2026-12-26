@@ -200,6 +200,7 @@ class Arm:
         self.port: SerialPort | None = None
         self.state = "off"
         self.feedback: Feedback | None = None
+        self.on_feedback = None                  # called with each Feedback (the controller's supply watch)
         self.identified = False                  # it has answered like the arm since the port opened
         self.boots = 0                           # how often it was seen starting
         self.sent: list[bytes] = []              # every line written, newest last (kept short; tests read it)
@@ -297,6 +298,8 @@ class Arm:
                 fb = Feedback.parse(d, now)
                 if fb is not None:
                     self.feedback = fb
+                    if self.on_feedback is not None:
+                        self.on_feedback(fb)
 
     def _on_lost(self, exc: Exception) -> None:
         log.warning("arm port gone: %s", exc)
@@ -396,7 +399,73 @@ TAUGHT_MAX_MOVES = 30
 TAUGHT_NAME_LEN = 24
 TAUGHT_NAME = re.compile(r"[a-z0-9][a-z0-9 ]*")
 TAUGHT_SPEED = 25.0
-JOG_DEADMAN_S = 0.5             # no jog message for this long (the button let go, the page gone): freeze
+# The supply, from the arm's own reading (Waveshare's range for it: 7-12.6 V). The robot's battery runs at
+# 12.6-12.7 V off the charger and about 13.0 V on it, up to 13.7 V near the end of a charge.
+SUPPLY_AVG_S = 2.0
+NO_POWER_V = 5.0                # under this: no 12 V at all
+LOW_V, LOW_S = 10.0, 2.0        # a note
+TOO_LOW_V = 9.0                 # (also for LOW_S) the running move freezes and new ones are refused, Stow too
+HIGH_V, HIGH_S = 13.2, 10.0     # a note and a log line; nothing refused
+HIGH_CLEAR_V = 13.0
+VERY_HIGH_V, VERY_HIGH_S = 14.0, 2.0    # gestures and jogs refused; Stow, STOP and Let go still work
+VERY_HIGH_CLEAR_V = 13.8
+RATED_V = 12.6
+JOG_DEADMAN_S = 0.5            # no jog message for this long (the button let go, the page gone): freeze
+
+
+class Supply:
+    """The arm's supply voltage, from its own `v` in each reading, averaged over SUPPLY_AVG_S (it dips while a joint
+    moves). States: "ok", "off" (no 12 V: its switch off or its lead out; the ESP32 still answers over USB), "low",
+    "high" (over the arm's rating: a note, nothing refused), "very high". Each but "off" must hold a while first,
+    and "high" clears only under HIGH_CLEAR_V, so a reading near a threshold doesn't flicker."""
+
+    def __init__(self):
+        self.samples: list[tuple[float, float]] = []       # (when, volts), the last SUPPLY_AVG_S
+        self.volts: float | None = None                     # the average
+        self.state = "ok"
+        self.too_low = False                                # under TOO_LOW_V long enough: no moves at all
+        self._since: dict[str, float] = {}                  # condition -> when it became true
+
+    def _held(self, name: str, true: bool, at: float, for_s: float) -> bool:
+        if not true:
+            self._since.pop(name, None)
+            return False
+        return at - self._since.setdefault(name, at) >= for_s
+
+    def feed(self, volts: float | None, at: float) -> str | None:
+        """One reading. Returns the new state when it changed, else None."""
+        if volts is None:
+            return None
+        self.samples = [(t, v) for t, v in self.samples if at - t <= SUPPLY_AVG_S] + [(at, volts)]
+        v = self.volts = round(sum(x for _, x in self.samples) / len(self.samples), 2)
+        low = self._held("low", v < LOW_V, at, LOW_S)
+        self.too_low = self._held("too_low", v < TOO_LOW_V, at, LOW_S)
+        very = self._held("very", v >= VERY_HIGH_V, at, VERY_HIGH_S)
+        high = self._held("high", v >= HIGH_V, at, HIGH_S)
+        if v < NO_POWER_V:
+            new = "off"
+        elif low:
+            new = "low"
+        elif very or (self.state == "very high" and v >= VERY_HIGH_CLEAR_V):
+            new = "very high"
+        elif high or (self.state in ("high", "very high") and v >= HIGH_CLEAR_V):
+            new = "high"
+        else:
+            new = "ok"
+        if new == self.state:
+            return None
+        self.state = new
+        return new
+
+    def refusal(self, stow: bool = False) -> str | None:
+        """Why a move can't start at this supply (None: it can). stow: the Stow button's (allowed when very high)."""
+        if self.state == "off":
+            return "the arm has no power: its switch is off or its 12 V lead is out"
+        if self.too_low:
+            return f"the arm's supply is too low ({self.volts:.1f} V)"
+        if self.state == "very high" and not stow:
+            return f"the arm's supply is too high ({self.volts:.1f} V): only Stow, STOP and Let go"
+        return None
 
 
 class ArmController:
@@ -424,6 +493,8 @@ class ArmController:
         self._jog: list | None = None            # [joint, direction, last message at, its load at the start]
         self.light_level = 0                     # the gripper's LED, 0..255, as last set
         self._light_by: object | None = None     # who switched it on: it goes off when they leave
+        self.supply = Supply()
+        arm.on_feedback = self._on_feedback
 
     # -- state --
 
@@ -465,11 +536,30 @@ class ArmController:
 
     # -- orders --
 
+    def _on_feedback(self, fb: Feedback) -> None:
+        """Each reading: the supply watch. No power, or too low for long enough, freezes the running move."""
+        s = self.supply
+        changed = s.feed(fb.volts, fb.at)
+        if changed == "high":
+            log.warning("arm supply %.1f V: above its %.1f V rating", s.volts, RATED_V)
+        elif changed == "very high":
+            log.warning("arm supply %.1f V: too high, gestures and jogs refused", s.volts)
+        elif changed == "low":
+            log.warning("arm supply low: %.1f V", s.volts)
+        elif changed == "off":
+            log.warning("arm has no power (%.1f V): its switch is off or its 12 V lead is out", s.volts)
+        elif changed == "ok":
+            log.info("arm supply back to normal: %.1f V", s.volts)
+        if self.moving and (s.state == "off" or s.too_low):
+            self.hold(s.refusal() or "the arm's supply")
+            self.why = s.refusal()
+
     def _refuse(self, why: str) -> tuple[bool, str]:
         self.why = why
         return False, why
 
-    def _check(self, leaving_stow: bool = True) -> tuple[bool, str] | None:
+    def _check(self, leaving_stow: bool = True, move: str | None = "move") -> tuple[bool, str] | None:
+        """move: "move" (a jog, a joint or a gesture), "stow", or None (no move: Let go, Hold again, Record)."""
         if self.arm.state != "ready":
             return self._refuse({"off": "the arm isn't connected", "booting": "the arm is starting up",
                                  "lost": "the arm doesn't answer"}.get(self.arm.state, "the arm isn't ready"))
@@ -477,6 +567,9 @@ class ArmController:
             return self._refuse("STOP is on: release it first")
         if self.asleep:
             return self._refuse("the robot is asleep")
+        why = self.supply.refusal(stow=move == "stow") if move else None
+        if why:
+            return self._refuse(why)
         if leaving_stow and self.stowed() and self.wheels_moving():
             return self._refuse("the robot is moving: stop it before moving the arm")
         return None
@@ -577,7 +670,7 @@ class ArmController:
         if not on:
             was, self.recording, self._recording_by = self.recording, None, None
             return True, "recording cancelled" + (f" ({len(was)} moves not saved)" if was else "")
-        bad = self._check()
+        bad = self._check(move=None)
         if bad:
             return bad
         if not self.stowed():
@@ -661,7 +754,7 @@ class ArmController:
         """The gripper closed first (if it was left open), then the shoulder down, the elbow folded, the base.
         Shoulder before elbow: from some poses the elbow folding first swung the arm into the phone (the user,
         2026-11-15). Gestures still go back their own tested way (elbow first); so does the arm's boot mission."""
-        bad = self._check(leaving_stow=False)
+        bad = self._check(leaving_stow=False, move="stow")
         if bad:
             return bad
         j = self.joints_deg()
@@ -694,7 +787,7 @@ class ArmController:
         return True
 
     def let_go(self, by: object) -> tuple[bool, str]:
-        bad = self._check(leaving_stow=False)
+        bad = self._check(leaving_stow=False, move=None)
         if bad:
             return bad
         self.hold("let go")
@@ -704,7 +797,7 @@ class ArmController:
         return True, "the arm is limp: it may drop"
 
     def hold_again(self, by: object) -> tuple[bool, str]:
-        bad = self._check(leaving_stow=False)
+        bad = self._check(leaving_stow=False, move=None)
         if bad:
             return bad
         if not self.arm.send(torque(True)):          # torque on locks it where it is: no jump
@@ -839,6 +932,7 @@ class ArmController:
         s = self.arm.snapshot()
         return {"present": s["present"], "state": self.state(), "by": self.by_kind if self.moving else None,
                 "joints": self.joints_deg(), "loads": s["loads"], "torque": s["torque"], "volts": s["volts"],
+                "supply": self.supply.state, "supply_volts": self.supply.volts,
                 "why": self.why, "drive": self.drive_limit(), "light": self.light_level,
                 "gestures": self.gestures(), "taught": sorted(self.taught),
                 "recording": None if self.recording is None else len(self.recording)}

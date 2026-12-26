@@ -20,6 +20,8 @@ import os
 import re
 import signal
 import time
+from datetime import datetime
+
 from pathlib import Path
 
 import aiohttp
@@ -57,6 +59,12 @@ class Brain:
         self.in_view: list[str] = []         # confirmed names currently in front of the camera
         # For the AI driver: latest robot telemetry and camera frame, and "a person took over".
         self.telemetry: dict | None = None
+        self.tz = None                       # the home's time zone (ZoneInfo) for Rocky's clock; None: this machine's
+        self._driven: tuple = (None, 0.0)    # (the local date, metres driven that day), for Rocky's body note
+        self._odo_last: float | None = None
+        self._driven_total = 0.0             # metres since the brain started, for trip lengths
+        self.diary = None                    # Rocky's trip diary (diary.py); main() sets it
+        self._human: dict | None = None      # a person driving him now: {"at", "m0", "last"}
         self.last_jpeg: str | None = None    # base64, head camera
         self.last_frame_at = 0.0
         self.frames: dict[str, tuple[str, float]] = {}   # cam -> (base64 jpeg, received at)
@@ -208,6 +216,8 @@ class Brain:
             self.on_frame(m)
         elif kind == "telemetry":
             self.telemetry = m
+            self._count_driven(m)
+            self._note_human_driving(m)
             if self.mapping is not None:
                 self.mapping.feed(m)
                 if time.monotonic() - self._map_status_at > 1.0:
@@ -223,7 +233,7 @@ class Brain:
             if fut is not None and not fut.done():
                 fut.set_result((bool(m.get("ok")), str(m.get("reason") or "")))
         elif kind == "brain_cmd":
-            await self.on_command(m.get("data") or {})
+            await self.on_command(m.get("data") or {}, m.get("from"))
 
     async def send(self, msg: dict) -> None:
         async with self._send_lock:
@@ -327,6 +337,7 @@ class Brain:
         docking = Docking(self, d, (self.settings_path.parent if self.settings_path else Path(self.snapshot_dir)) / "dock.json")
         self.human_took_over.clear()
         before = dict(d._board())
+        start, start_at, m0 = self.place_here(), self.local_now(), self._driven_total
         outcome = "gave_up"
         await d._label(True, action="docking: looking for the dock" if kind == "dock" else what)
         try:
@@ -355,6 +366,10 @@ class Brain:
             await self.send({"type": "stop"})
             await self.send({"type": "rear_feed", "on": False})
         await d._label(False, outcome=outcome, summary=result)
+        if kind in ("dock", "goto") and self.diary is not None:
+            from .diary import trip_line
+            to = "dock" if kind == "dock" else place["names"][0]
+            self.diary.add(start_at, trip_line(start, to, result, self._driven_total - m0))
         if kind.startswith("dock"):
             await self.send({"type": "notice", "text": f"🤖 Docking: {result}"})
         elif kind == "goto":
@@ -465,7 +480,7 @@ class Brain:
         """What Rocky's go_to tool uses (rocky.py)."""
         import types
         return types.SimpleNamespace(names=lambda: self.places.all_names(), go=self.go_to_place,
-                                     ask=self.ask_trip, now=self.current_trip, people=self.people_at)
+                                     ask=self.ask_trip, now=self.current_trip, people=self.people_at, diary=self.diary_note)
 
     def arm_tools(self):
         """What Rocky's arm tool uses (rocky.py): the robot's gestures (from its status; [] without an arm)."""
@@ -487,6 +502,8 @@ class Brain:
             return False, "Not done: the robot didn't answer."
         finally:
             self._arm_waiting = None
+        if ok and self.diary is not None:
+            self.diary.add(self.local_now(), f"arm gesture: {name}")
         return ok, ("Doing it now." if ok else f"Not done: {why}.")
 
     def current_trip(self) -> str | None:
@@ -546,6 +563,64 @@ class Brain:
             self._presence_poke.clear()
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._presence_poke.wait(), wait)
+
+    def local_now(self) -> datetime:
+        return datetime.now(self.tz) if self.tz is not None else datetime.now().astimezone()
+
+    def _count_driven(self, m: dict) -> None:
+        """Metres driven today, from the wheels' odometry in each telemetry message (it isn't kept over a restart)."""
+        odo = (m.get("board") or {}).get("odometry_m")
+        if odo is None:
+            return
+        last, self._odo_last = self._odo_last, odo
+        if last is None or abs(odo - last) > 1.0:          # the first message, or the motor board restarted
+            return
+        today = self.local_now().date()
+        day, metres = self._driven
+        self._driven = (today, (metres if day == today else 0.0) + abs(odo - last))
+        self._driven_total += abs(odo - last)
+
+    HUMAN_SPELL_GAP_S = 60.0       # a person's pauses shorter than this are one spell of driving
+
+    def _note_human_driving(self, m: dict) -> None:
+        """One diary line per spell of a person driving him: the time it began and the metres, nothing else."""
+        now = time.monotonic()
+        if ((m.get("drive") or {}).get("driver")) == "human":
+            if self._human is None:
+                self._human = {"at": self.local_now(), "m0": self._driven_total, "last": now}
+            self._human["last"] = now
+        elif self._human is not None and now - self._human["last"] > self.HUMAN_SPELL_GAP_S:
+            spell, self._human = self._human, None
+            metres = self._driven_total - spell["m0"]
+            if self.diary is not None and metres >= 0.5:
+                self.diary.add(spell["at"], f"a person drove you, {metres:.1f} m")
+
+    def place_here(self) -> str | None:
+        """The map's name for where the robot stands: the dock when on the charger, else a saved place within 1 m."""
+        import math
+        if ((self.telemetry or {}).get("board") or {}).get("charger_detected"):
+            return "dock"
+        loc = self.localizer
+        if loc is None or loc.state == "searching" or loc.pose is None:
+            return None
+        near = [(math.hypot(p["x"] - loc.pose[0], p["y"] - loc.pose[1]), p["names"][0])
+                for p in self.places.items if "x" in p]
+        near = [n for n in near if n[0] <= 1.0]
+        return min(near)[1] if near else None
+
+    def diary_note(self) -> str:
+        return self.diary.note(self.local_now()) if self.diary is not None else ""
+
+    def body_now(self) -> dict:
+        """For Rocky's body note: the home's time, battery volts and charging, metres driven today."""
+        now = self.local_now()
+        board = (self.telemetry or {}).get("board") or {}
+        day, metres = self._driven
+        arm = (self.telemetry or {}).get("arm")
+        return {"now": now, "volts": board.get("battery_voltage") or None,
+                "charging": bool(board.get("charging") or board.get("charger_detected")),
+                "metres": None if self._odo_last is None else (metres if day == now.date() else 0.0),
+                "arm_volts": arm.get("supply_volts") if arm and arm.get("present") else None}
 
     def people_at(self) -> dict | None:
         """For Rocky: {"seen": places someone is at now, "watched": places with sensors}, or None if none."""
@@ -688,7 +763,7 @@ class Brain:
 
     # --- commands from driving pages ------------------------------------------------
 
-    async def on_command(self, d: dict) -> None:
+    async def on_command(self, d: dict, pid: str | None = None) -> None:
         kind = d.get("kind")
         if kind == "enroll":
             track = self.tracker.tracks.get(int(d.get("face_id", -1)))
@@ -725,6 +800,8 @@ class Brain:
             await self.send_voice()
         elif kind == "personality":
             await self.set_personality(d.get("text"), d.get("sender"), d.get("login"))
+        elif kind in ("facts", "facts_forget", "facts_clear"):
+            await self.facts_command(kind, d, pid)
         elif kind == "map_start":
             await self.start_mapping()
         elif kind == "map_stop":
@@ -971,6 +1048,24 @@ class Brain:
         except OSError as e:
             log.warning("couldn't save Rocky's settings: %s", e)
 
+    async def facts_command(self, kind: str, d: dict, pid: str | None) -> None:
+        """The driving page's list of what Rocky was asked to remember: only the household's own drivers (the
+        same people who may ask him to keep things) may see or delete it, and the list goes back to that page
+        alone, never to every driver."""
+        facts = self.rocky.memory if self.rocky is not None else None
+        if facts is None or pid is None:
+            return
+        allowed = self.may_control_home(False, d.get("login"))
+        if allowed and kind == "facts_forget":
+            try:
+                facts.forget(int(d.get("number")))
+            except (TypeError, ValueError):
+                pass
+        elif allowed and kind == "facts_clear":
+            facts.clear()
+        await self.send({"type": "rocky_facts", "to": pid, "allowed": allowed,
+                         "facts": facts.items if allowed else []})
+
     def may_edit_personality(self, login: str | None) -> bool:
         """Changing who Rocky is affects everyone, so with a list of household drivers (--home-drivers) only
         they may; without one, any driver may (like the voice switch)."""
@@ -1052,6 +1147,8 @@ def main() -> None:
     ap.add_argument("--home-drivers", default="",
                     help="comma-separated Tailscale logins whose typed chats may control the home "
                          "(speech in the room always may)")
+    ap.add_argument("--timezone", default=os.environ.get("BEAM_TZ") or "",
+                    help="the home's time zone for Rocky's clock, e.g. Europe/London (default: this machine's; or $BEAM_TZ)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     if not args.key:
@@ -1074,6 +1171,9 @@ def main() -> None:
     brain = Brain(FaceEngine(args.models), PeopleStore(Path(args.data) / "people.json"),
                   Speaker(args.models), greeter, ai)
     brain.settings_path = Path(args.data) / "rocky.json"
+    if args.timezone:
+        from zoneinfo import ZoneInfo
+        brain.tz = ZoneInfo(args.timezone)
     brain.snapshot_dir = str(Path(args.data).parent / "calibration")
     brain.maps_dir = Path(args.data).parent / "maps"
     if (Path(args.data) / "cameras.json").exists():          # written by `python3 -m beambrain.calibrate`
@@ -1086,6 +1186,8 @@ def main() -> None:
     if ai:
         from .llm import LLM
         from .rocky import Rocky
+        from .memory import Facts
+        from .home_numbers import load as load_home_numbers
         home = None
         if args.home_url:
             from .home import HomeAssistant, load_token
@@ -1098,7 +1200,11 @@ def main() -> None:
             else:
                 log.warning("--home-url given but no ~/beam-brain/ha.key; no home control")
         brain.rocky = Rocky(LLM(ai["model"], ai["key"]), home=home, eyes=None if args.no_eyes else brain.look,
-                            trips=brain.trips(), arm=brain.arm_tools())
+                            trips=brain.trips(), arm=brain.arm_tools(), body=brain.body_now,
+                            memory=Facts(Path(args.data) / "rocky-facts.json"),
+                            numbers=load_home_numbers(Path(args.data) / "home-numbers.json") if home else None)
+        from .diary import Diary
+        brain.diary = Diary(Path(args.data) / "rocky-diary.json")
         fish_key = Path(args.data).parent / "fish.key"
         if fish_key.exists() and fish_key.read_text().strip():
             from .speech import FishVoice

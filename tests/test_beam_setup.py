@@ -320,3 +320,14 @@ def test_the_lidar_mask_reaches_the_server(bs, tmp_path, monkeypatch):
     for bad in ("135-214; reboot", "135", "135-400", "-10-20", "90-90", "left"):
         args, problems = bs.lidar_mask({"LIDAR_MASK": bad})
         assert args == "" and len(problems) == 1, bad
+
+
+def test_rockys_chords_are_off_unless_asked(bs, tmp_path, monkeypatch):
+    config_rig(bs, tmp_path, monkeypatch, "WIFI_SSID=home\r\n")
+    bs.cmd_config()
+    args = next(l for l in bs.SERVER_ENV.read_text().splitlines() if l.startswith("BEAM_ARGS="))
+    assert "--rocky-chords" not in args
+    config_rig(bs, tmp_path, monkeypatch, "WIFI_SSID=home\r\nROCKY_CHORDS=yes\r\n")
+    bs.cmd_config()
+    args = next(l for l in bs.SERVER_ENV.read_text().splitlines() if l.startswith("BEAM_ARGS="))
+    assert "--rocky-chords" in args

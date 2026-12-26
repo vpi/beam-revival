@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -26,6 +27,7 @@ TOOLS_TTL_S = 10 * 60        # re-read the tool list now and then (HA adds tools
 LIST_TIMEOUT = aiohttp.ClientTimeout(total=3)   # HA answers in milliseconds; longer means it's busy or away
 RETRY_S = 60                 # after HA failed to list its tools, carry on without asking it for this long
 from .places import SENSOR_ID   # noqa: E402  room presence sensors
+ENTITY_ID = re.compile(r"[a-z_]+\.[a-z0-9_]+")   # any entity ID, for values()
 
 
 class HomeError(Exception):
@@ -112,6 +114,29 @@ class HomeAssistant:
                     raise HomeError(f"HTTP {r.status}")
                 return {"on": True, "off": False}.get(str((await r.json()).get("state")))
         ids = [e for e in dict.fromkeys(entity_ids) if SENSOR_ID.match(e)]
+        got = await asyncio.gather(*(one(e) for e in ids), return_exceptions=True)
+        if ids and all(isinstance(g, BaseException) for g in got):
+            raise HomeError(type(got[0]).__name__ if not isinstance(got[0], HomeError) else str(got[0]))
+        return {e: (None if isinstance(g, BaseException) else g) for e, g in zip(ids, got)}
+
+
+    async def values(self, session: aiohttp.ClientSession,
+                     entity_ids: list[str]) -> dict[str, tuple[str, str | None] | None]:
+        """Raw state and unit of any entities (home_numbers.py), by ID through the REST API like states(): nothing
+        has to be exposed to Assist, and areas don't matter. None for one that HA doesn't know or didn't answer
+        for. Raises HomeError only when HA answered none of them. The IDs are never logged."""
+        base = self.url.split("/api/", 1)[0]
+        headers = {"Authorization": self._headers["Authorization"]}
+
+        async def one(eid: str) -> tuple[str, str | None] | None:
+            async with session.get(f"{base}/api/states/{eid}", headers=headers, timeout=LIST_TIMEOUT) as r:
+                if r.status == 404:
+                    return None
+                if r.status != 200:
+                    raise HomeError(f"HTTP {r.status}")
+                d = await r.json()
+                return str(d.get("state")), (d.get("attributes") or {}).get("unit_of_measurement")
+        ids = [e for e in dict.fromkeys(entity_ids) if ENTITY_ID.fullmatch(e)]
         got = await asyncio.gather(*(one(e) for e in ids), return_exceptions=True)
         if ids and all(isinstance(g, BaseException) for g in got):
             raise HomeError(type(got[0]).__name__ if not isinstance(got[0], HomeError) else str(got[0]))
